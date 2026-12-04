@@ -8,65 +8,116 @@ import com.qualcomm.robotcore.hardware.IMU;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 
+/**
+ * Mecanum drivetrain with robot-relative and field-relative driving.
+ *
+ * Hardware map names (must match the Driver Station config exactly - case matters):
+ *   frontLeft, frontRight, backLeft, backRight, imu
+ */
 public class fieldcentric {
-    private DcMotor frontleftMotor, backLeftMotor, frontRightMotor, backRightMotor;
+
+    private DcMotor frontLeftMotor, backLeftMotor, frontRightMotor, backRightMotor;
     private IMU imu;
+
     public void init(HardwareMap hwMap) {
-        frontleftMotor = hwMap.get(DcMotor.class, "frontleft");
-        backLeftMotor = hwMap.get(DcMotor.class, "backleft");
-        frontRightMotor = hwMap.get(DcMotor.class, "frontright");
-        backRightMotor = hwMap.get(DcMotor.class, "backright");
+        frontLeftMotor  = hwMap.get(DcMotor.class, "frontLeft");
+        backLeftMotor   = hwMap.get(DcMotor.class, "backLeft");
+        frontRightMotor = hwMap.get(DcMotor.class, "frontRight");
+        backRightMotor  = hwMap.get(DcMotor.class, "backRight");
 
-        frontleftMotor.setDirection(DcMotorSimple.Direction.REVERSE);
+        // Left side reversed so positive power drives forward.
+        // Same as BioBuzzAuto - keep both files in agreement.
+        frontLeftMotor.setDirection(DcMotorSimple.Direction.REVERSE);
         backLeftMotor.setDirection(DcMotorSimple.Direction.REVERSE);
+        frontRightMotor.setDirection(DcMotorSimple.Direction.FORWARD);
+        backRightMotor.setDirection(DcMotorSimple.Direction.FORWARD);
 
-        frontleftMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        backLeftMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        frontRightMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        backRightMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        // RUN_WITHOUT_ENCODER: power goes straight to the motor, so the drive
+        // works whether or not the drive encoder cables are plugged in.
+        for (DcMotor m : new DcMotor[]{
+                frontLeftMotor, backLeftMotor, frontRightMotor, backRightMotor}) {
+            m.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            m.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        }
 
         imu = hwMap.get(IMU.class, "imu");
-
-        RevHubOrientationOnRobot RevOriantation = new RevHubOrientationOnRobot(
+        RevHubOrientationOnRobot revOrientation = new RevHubOrientationOnRobot(
                 RevHubOrientationOnRobot.LogoFacingDirection.UP,
                 RevHubOrientationOnRobot.UsbFacingDirection.FORWARD);
-
-        imu.initialize(new IMU.Parameters(RevOriantation));
-
+        imu.initialize(new IMU.Parameters(revOrientation));
     }
 
-    public void drive(double forward,double strafe,double rotate){
-        double frontLeftPower = forward + strafe + rotate;
-        double backLeftPower = forward - strafe + rotate;
+    /**
+     * Robot-relative drive.
+     *
+     * @param forward +1 = robot's own forward
+     * @param strafe  +1 = robot's own right
+     * @param rotate  +1 = clockwise seen from above
+     */
+    public void drive(double forward, double strafe, double rotate) {
+        double frontLeftPower  = forward + strafe + rotate;
+        double backLeftPower   = forward - strafe + rotate;
         double frontRightPower = forward - strafe - rotate;
-        double backRightPower = forward + strafe - rotate;
+        double backRightPower  = forward + strafe - rotate;
 
-        double maxPower = 1.0;
-        double maxSpeed = 1.0;
+        // Start at 1.0 so we only ever scale down, never up. If every power is
+        // already inside -1..1 this divides by 1.0 and changes nothing.
+        double max = 1.0;
+        max = Math.max(max, Math.abs(frontLeftPower));
+        max = Math.max(max, Math.abs(backLeftPower));
+        max = Math.max(max, Math.abs(frontRightPower));
+        max = Math.max(max, Math.abs(backRightPower));
 
-        maxPower = Math.max(maxPower, Math.abs(frontLeftPower));
-        maxPower = Math.max(maxPower, Math.abs(backLeftPower));
-        maxPower = Math.max(maxPower, Math.abs(frontRightPower));
-        maxPower = Math.max(maxPower, Math.abs(backRightPower));
-
-        frontleftMotor.setPower(maxSpeed * (frontLeftPower / maxPower));
-       backLeftMotor.setPower(maxSpeed * (frontLeftPower / maxPower));
-        frontRightMotor.setPower(maxSpeed * (frontLeftPower / maxPower));
-       backRightMotor.setPower(maxSpeed * (frontLeftPower / maxPower));
+        frontLeftMotor.setPower(frontLeftPower / max);
+        backLeftMotor.setPower(backLeftPower / max);
+        frontRightMotor.setPower(frontRightPower / max);
+        backRightMotor.setPower(backRightPower / max);
     }
 
-    public void driveFieldrelative(double forward, double strafe,double rotate){
-        double theta = Math.atan2(forward,strafe);
-        double r = Math.hypot(strafe,forward);
+    /**
+     * Field-relative drive. "Forward" means away from the driver no matter
+     * which way the robot is pointing.
+     *
+     * Rotates the driver's stick vector by minus the robot's heading, so the
+     * robot frame cancels out and what is left is fixed to the field.
+     */
+    public void driveFieldRelative(double forward, double strafe, double rotate) {
+        double heading = getHeadingRadians();
 
-        theta = AngleUnit.normalizeRadians(theta -
-                imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS));
+        double rotatedStrafe  = strafe * Math.cos(-heading) - forward * Math.sin(-heading);
+        double rotatedForward = strafe * Math.sin(-heading) + forward * Math.cos(-heading);
 
-        double newForward = r* Math.sin(theta);
-        double newStrafe = r* Math.cos(theta);
-
-        this.drive(newForward, newStrafe ,rotate);
+        drive(rotatedForward, rotatedStrafe, rotate);
     }
 
+    /** Old name kept so existing code still compiles. */
+    public void driveFieldrelative(double forward, double strafe, double rotate) {
+        driveFieldRelative(forward, strafe, rotate);
+    }
+
+    /** Heading in radians, increasing counter-clockwise. */
+    public double getHeadingRadians() {
+        return imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
+    }
+
+    /** Heading in degrees, for telemetry. */
+    public double getHeadingDegrees() {
+        return imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.DEGREES);
+    }
+
+    /**
+     * Call with the robot pointing away from the driver. Field-relative
+     * heading is measured from wherever this was last reset.
+     */
+    public void resetYaw() {
+        imu.resetYaw();
+    }
+
+    /** Cut power to all four drive motors. */
+    public void stop() {
+        frontLeftMotor.setPower(0);
+        backLeftMotor.setPower(0);
+        frontRightMotor.setPower(0);
+        backRightMotor.setPower(0);
+    }
 }
-
