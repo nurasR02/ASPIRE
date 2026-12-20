@@ -24,6 +24,20 @@ public class MecanumFieldOrientatedOpMode extends LinearOpMode {
     /** Slow mode floor. Full trigger leaves this fraction of normal speed. */
     private static final double MIN_SPEED_SCALE = 0.3;
 
+    /** Stick values smaller than this are treated as zero, so stick drift cannot creep the robot. */
+    private static final double DEADZONE = 0.05;
+
+    /** 1.0 = linear sticks. 2.0 = finer control near center, full power still at full stick. */
+    private static final double INPUT_CURVE = 2.0;
+
+    /** Removes the deadzone, rescales so the output still reaches +-1, then applies the curve. */
+    static double shape(double v) {
+        double mag = Math.abs(v);
+        if (mag < DEADZONE) return 0.0;
+        mag = (mag - DEADZONE) / (1.0 - DEADZONE);
+        return Math.signum(v) * Math.pow(mag, INPUT_CURVE);
+    }
+
     @Override
     public void runOpMode() {
         drive.init(hardwareMap);
@@ -39,9 +53,9 @@ public class MecanumFieldOrientatedOpMode extends LinearOpMode {
         while (opModeIsActive()) {
             // Stick Y reads negative when pushed forward, so negate it to make
             // "push forward" mean "+forward".
-            double forward = -gamepad1.left_stick_y;
-            double strafe  =  gamepad1.left_stick_x;
-            double rotate  =  gamepad1.right_stick_x;
+            double forward = shape(-gamepad1.left_stick_y);
+            double strafe  = shape( gamepad1.left_stick_x);
+            double rotate  = shape( gamepad1.right_stick_x);
 
             // Trigger scales speed down smoothly: 0 = full, 1 = MIN_SPEED_SCALE.
             double scale = 1.0 - gamepad1.right_trigger * (1.0 - MIN_SPEED_SCALE);
