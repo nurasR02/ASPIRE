@@ -42,13 +42,15 @@ public class MecanumFieldOrientatedOpMode extends LinearOpMode {
     public void runOpMode() {
         drive.init(hardwareMap);
 
-        telemetry.addLine("Point the robot AWAY from the driver, then press START.");
-        telemetry.addData("Heading", "%.1f deg", drive.getHeadingDegrees());
-        telemetry.update();
-
-        waitForStart();
-
-        boolean optionsWasPressed = false;
+        // Instead of a blocking waitForStart(), keep the heading live during INIT
+        // so the driver can see the IMU is alive and lined up before pressing START.
+        while (!isStarted() && !isStopRequested()) {
+            telemetry.addLine("Point the robot AWAY from the driver, then press START.");
+            telemetry.addData("Heading", "%.1f deg", drive.getHeadingDegrees());
+            telemetry.update();
+            sleep(50);
+        }
+        if (isStopRequested()) return;
 
         while (opModeIsActive()) {
             // Stick Y reads negative when pushed forward, so negate it to make
@@ -63,19 +65,19 @@ public class MecanumFieldOrientatedOpMode extends LinearOpMode {
             strafe  *= scale;
             rotate  *= scale;
 
-            // Rising edge only, so one press is one reset.
-            boolean optionsPressed = gamepad1.options;
-            if (optionsPressed && !optionsWasPressed) {
+            // wasPressed is true once per press (rising edge), so one press is one reset.
+            if (gamepad1.optionsWasPressed()) {
                 drive.resetYaw();
             }
-            optionsWasPressed = optionsPressed;
 
             drive.driveFieldRelative(forward, strafe, rotate);
 
-            telemetry.addData("Heading", "%.1f deg", drive.getHeadingDegrees());
+            // Heading comes from the value the drive just used: no second IMU read.
+            telemetry.addData("Heading", "%.1f deg", drive.getLastHeadingDegrees());
             telemetry.addData("Stick", "fwd %.2f  strafe %.2f  turn %.2f",
                     forward, strafe, rotate);
             telemetry.addData("Speed scale", "%.2f", scale);
+            telemetry.addData("Wheels", drive.getPowerSummary());
             telemetry.update();
         }
 

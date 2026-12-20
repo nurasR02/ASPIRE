@@ -1,5 +1,6 @@
 package org.firstinspires.ftc.teamcode;
 
+import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
@@ -19,7 +20,17 @@ public class fieldcentric {
     private DcMotor frontLeftMotor, backLeftMotor, frontRightMotor, backRightMotor;
     private IMU imu;
 
+    /** Last values sent to the motors / read from the IMU, kept for telemetry (no extra hardware reads). */
+    private double lastHeadingRad;
+    private double flPower, frPower, blPower, brPower;
+
     public void init(HardwareMap hwMap) {
+        // Bulk caching: all encoder/sensor reads in one loop pass cost one hub
+        // transaction instead of one each. Auto clears the cache every loop pass.
+        for (LynxModule hub : hwMap.getAll(LynxModule.class)) {
+            hub.setBulkCachingMode(LynxModule.BulkCachingMode.AUTO);
+        }
+
         frontLeftMotor  = hwMap.get(DcMotor.class, "frontLeft");
         backLeftMotor   = hwMap.get(DcMotor.class, "backLeft");
         frontRightMotor = hwMap.get(DcMotor.class, "frontRight");
@@ -68,10 +79,15 @@ public class fieldcentric {
         max = Math.max(max, Math.abs(frontRightPower));
         max = Math.max(max, Math.abs(backRightPower));
 
-        frontLeftMotor.setPower(frontLeftPower / max);
-        backLeftMotor.setPower(backLeftPower / max);
-        frontRightMotor.setPower(frontRightPower / max);
-        backRightMotor.setPower(backRightPower / max);
+        flPower = frontLeftPower / max;
+        blPower = backLeftPower / max;
+        frPower = frontRightPower / max;
+        brPower = backRightPower / max;
+
+        frontLeftMotor.setPower(flPower);
+        backLeftMotor.setPower(blPower);
+        frontRightMotor.setPower(frPower);
+        backRightMotor.setPower(brPower);
     }
 
     /**
@@ -83,6 +99,7 @@ public class fieldcentric {
      */
     public void driveFieldRelative(double forward, double strafe, double rotate) {
         double heading = getHeadingRadians();
+        lastHeadingRad = heading;
 
         double rotatedStrafe  = strafe * Math.cos(-heading) - forward * Math.sin(-heading);
         double rotatedForward = strafe * Math.sin(-heading) + forward * Math.cos(-heading);
@@ -100,6 +117,16 @@ public class fieldcentric {
         return imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
     }
 
+    /** Heading used by the most recent driveFieldRelative call, in degrees. No IMU read. */
+    public double getLastHeadingDegrees() {
+        return Math.toDegrees(lastHeadingRad);
+    }
+
+    /** Wheel powers last sent, formatted for telemetry. No hardware read. */
+    public String getPowerSummary() {
+        return String.format("FL %.2f  FR %.2f  BL %.2f  BR %.2f", flPower, frPower, blPower, brPower);
+    }
+
     /** Heading in degrees, for telemetry. */
     public double getHeadingDegrees() {
         return imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.DEGREES);
@@ -115,6 +142,7 @@ public class fieldcentric {
 
     /** Cut power to all four drive motors. */
     public void stop() {
+        flPower = frPower = blPower = brPower = 0;
         frontLeftMotor.setPower(0);
         backLeftMotor.setPower(0);
         frontRightMotor.setPower(0);
