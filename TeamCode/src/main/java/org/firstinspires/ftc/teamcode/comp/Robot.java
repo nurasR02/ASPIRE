@@ -1,5 +1,7 @@
 package org.firstinspires.ftc.teamcode.comp;
 
+import com.pedropathing.follower.Follower;
+import com.pedropathing.math.Pose;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
@@ -8,16 +10,13 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.hardware.Servo;
 
-import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
-import org.firstinspires.ftc.teamcode.fieldcentric;
+import org.firstinspires.ftc.teamcode.pedro.Constants;
 
 /**
  * All competition hardware and every number you need to tune.
  *
- * Config names: frontLeft frontRight backLeft backRight imu (existing), plus
- * pinpoint, flywheel, intake, stopper, turret1, turret2 (optional second servo).
+ * Drive and Pinpoint settings are in pedro/Constants.java. Other config names:
+ * flywheel, intake, stopper, turret1, turret2 (optional second servo).
  *
  * Coordinates: origin = where auto starts, X = the way the robot faces then,
  * Y = its left, heading left-positive. Inches and degrees. Written for RED;
@@ -36,11 +35,6 @@ public class Robot {
     static final double DRIVER_FORWARD_DEG = 90;           // heading that points away from your driver
     static final double[] RELOCALIZE = {0, 0, 0};          // {x, y, heading} of a spot you can return to
 
-    // Pinpoint: see the SensorGoBildaPinpoint sample for what the signs mean.
-    static final double POD_X_OFFSET_MM = -84, POD_Y_OFFSET_MM = -168;
-    static final GoBildaPinpointDriver.EncoderDirection X_DIR = GoBildaPinpointDriver.EncoderDirection.FORWARD;
-    static final GoBildaPinpointDriver.EncoderDirection Y_DIR = GoBildaPinpointDriver.EncoderDirection.FORWARD;
-
     // Turret
     static final double TURRET_TRAVEL_DEG = 300;           // turret degrees for servo position 0 -> 1
     static final double TURRET_LIMIT_DEG = 45;             // widen only after checking wires and hard stops
@@ -58,7 +52,7 @@ public class Robot {
     static final double INTAKE_POWER = 1.0;                // negative if it spits out instead
     // ------------------------------------------------------------------
 
-    final fieldcentric drive = new fieldcentric();
+    Follower follower;
     private GoBildaPinpointDriver pinpoint;
     private DcMotorEx flywheel;
     private DcMotor intake;
@@ -77,13 +71,11 @@ public class Robot {
         return side * yOrHeading;
     }
 
-    void init(HardwareMap hw) {
-        drive.init(hw);
-
-        pinpoint = hw.get(GoBildaPinpointDriver.class, "pinpoint");
-        pinpoint.setOffsets(POD_X_OFFSET_MM, POD_Y_OFFSET_MM, DistanceUnit.MM);
-        pinpoint.setEncoderResolution(GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
-        pinpoint.setEncoderDirections(X_DIR, Y_DIR);
+    /** resetPose zeroes pose and Pinpoint IMU (auto). Robot must be still. */
+    void init(HardwareMap hw, boolean resetPose) {
+        pinpoint = hw.get(GoBildaPinpointDriver.class, Constants.localizerConfig.name.get());
+        if (resetPose) pinpoint.resetPosAndIMU();
+        follower = Constants.create(hw); // waits 0.5 s for the Pinpoint
 
         flywheel = hw.get(DcMotorEx.class, "flywheel");
         flywheel.setDirection(DcMotorSimple.Direction.REVERSE); // same as the tuner
@@ -100,25 +92,23 @@ public class Robot {
         turret2 = hw.tryGet(Servo.class, "turret2");
     }
 
-    /** Zeroes pose and Pinpoint IMU. Robot must be still. */
-    void resetPose() {
-        pinpoint.resetPosAndIMU();
-    }
-
     void relocalize() {
-        pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, RELOCALIZE[0], mirror(RELOCALIZE[1]),
-                AngleUnit.DEGREES, mirror(RELOCALIZE[2])));
+        follower.setPose(new Pose(RELOCALIZE[0], mirror(RELOCALIZE[1]),
+                Math.toRadians(mirror(RELOCALIZE[2]))));
     }
 
-    /** Call once per loop: reads pose, aims the turret, sets flywheel speed. */
+    /** Call once per loop: runs Pedro, reads pose, aims the turret, sets flywheel speed. */
     void update(boolean spin, boolean aim) {
-        pinpoint.update();
+        follower.update();
         localized = pinpoint.getDeviceStatus() == GoBildaPinpointDriver.DeviceStatus.READY;
         if (localized) {
-            Pose2D p = pinpoint.getPosition();
-            x = p.getX(DistanceUnit.INCH);
-            y = p.getY(DistanceUnit.INCH);
-            heading = p.getHeading(AngleUnit.DEGREES);
+            Pose p = follower.pose();
+            x = p.x();
+            y = p.y();
+            heading = Math.toDegrees(p.heading());
+        } else if (follower.following() || follower.holding()) { // never drive on a stale pose
+            follower.stop();
+            follower.drivetrain.stop();
         }
 
         distance = Math.hypot(GOAL_X - x, mirror(GOAL_Y) - y);

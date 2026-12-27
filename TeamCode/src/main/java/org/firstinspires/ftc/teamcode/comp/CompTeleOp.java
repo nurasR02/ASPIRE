@@ -15,7 +15,7 @@ public abstract class CompTeleOp extends LinearOpMode {
     @Override
     public void runOpMode() {
         Robot robot = new Robot(blue());
-        robot.init(hardwareMap); // does not reset Pinpoint: pose carries over from auto
+        robot.init(hardwareMap, false); // no reset: pose carries over from auto
         double zero = robot.mirror(Robot.DRIVER_FORWARD_DEG);
         boolean spin = false, aim = true;
 
@@ -40,8 +40,9 @@ public abstract class CompTeleOp extends LinearOpMode {
             double f = -gamepad1.left_stick_y, s = gamepad1.left_stick_x, turn = gamepad1.right_stick_x;
             double slow = 1 - 0.7 * gamepad1.right_trigger;
             double h = Math.toRadians(robot.heading - zero);
-            robot.drive.drive((-s * Math.sin(h) + f * Math.cos(h)) * slow,
-                    (s * Math.cos(h) + f * Math.sin(h)) * slow, turn * slow);
+            // Pedro: +lateral is left, +turn is counter-clockwise. Applied on the next update().
+            robot.follower.manual((f * Math.cos(h) - s * Math.sin(h)) * slow,
+                    -(s * Math.cos(h) + f * Math.sin(h)) * slow, -turn * slow);
 
             telemetry.addData("Ready", robot.ready());
             telemetry.addData("Flywheel", "%.0f / %.0f (trim %.0f)",
@@ -53,7 +54,8 @@ public abstract class CompTeleOp extends LinearOpMode {
                     robot.localized ? "" : "  PINPOINT NOT READY");
             telemetry.update();
         }
-        robot.drive.stop();
+        robot.follower.stop();
+        robot.follower.drivetrain.stop();
     }
 
     @TeleOp(name = "Comp TeleOp RED", group = "Comp")

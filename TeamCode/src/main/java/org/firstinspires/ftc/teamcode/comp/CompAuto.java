@@ -1,5 +1,8 @@
 package org.firstinspires.ftc.teamcode.comp;
 
+import com.pedropathing.api.Paths;
+import com.pedropathing.math.Pose;
+import com.pedropathing.paths.Path;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.util.ElapsedTime;
@@ -15,15 +18,15 @@ public abstract class CompAuto extends LinearOpMode {
 
     // ---- MEASURE: {x, y, heading} from the start pose, red side. ----
     static final double[] SHOOT = {12, 0, 0};
-    static final double[][] PICKUPS = { // each: {line up}, {drive through with intake on}
+    static final double[][] PICKUPS = { // each: {line up}, {where the drive-through ends}
             {24, -24, -90}, {24, -40, -90},
             {36, -24, -90}, {36, -40, -90},
             {48, -24, -90}, {48, -40, -90}};
     static final double[] PARK = {12, -18, 0};
 
-    static final double FEED_SECONDS = 1.2;   // feeding time that empties a full load
-    static final double CYCLE_SECONDS = 7;    // don't start a cycle with less than this left
-    static final double MAX_POWER = 0.6;
+    static final double FEED_SECONDS = 1.2;     // feeding time that empties a full load
+    static final double CYCLE_SECONDS = 6;      // don't start a cycle with less than this left
+    static final double SHOOT_MAX_SPEED = 4;    // in/s; don't fire while still moving faster
 
     private Robot robot;
     private final ElapsedTime clock = new ElapsedTime();
@@ -31,78 +34,72 @@ public abstract class CompAuto extends LinearOpMode {
     @Override
     public void runOpMode() {
         robot = new Robot(blue());
-        robot.init(hardwareMap);
-        robot.resetPose();
+        robot.init(hardwareMap, true);
         telemetry.addLine(Robot.AUTO_CONFIGURED ? "Ready. Keep still during init."
-                : "NOT CONFIGURED: fill in Robot.java and CompAuto, then set AUTO_CONFIGURED.");
+                : "NOT CONFIGURED: tune Pedro, fill in Robot and CompAuto, set AUTO_CONFIGURED.");
         telemetry.update();
         waitForStart();
         if (!Robot.AUTO_CONFIGURED) return;
         clock.reset();
+        robot.update(true, true);
 
-        goTo(SHOOT, 0, 4);
+        drive(line(SHOOT), 0, 4);
         shoot();
         for (int i = 0; i < cycles() && 2 * i + 1 < PICKUPS.length
-                && clock.seconds() + CYCLE_SECONDS < 27; i++) {
-            goTo(PICKUPS[2 * i], 0, 2.5);
-            goTo(PICKUPS[2 * i + 1], Robot.INTAKE_POWER, 2);
-            goTo(SHOOT, Robot.INTAKE_POWER, 3);
+                && clock.seconds() + CYCLE_SECONDS < 28; i++) {
+            Pose lineUp = pose(PICKUPS[2 * i]), end = pose(PICKUPS[2 * i + 1]);
+            // One motion in: turn on the way to the line-up point, then sweep through.
+            drive(Paths.path(
+                    Paths.line(robot.follower.pose(), lineUp)
+                            .linear(robot.follower.pose().heading(), lineUp.heading(), 0.7),
+                    Paths.line(lineUp, end).constant(end.heading())), Robot.INTAKE_POWER, 3);
+            drive(line(SHOOT), Robot.INTAKE_POWER, 3);
             shoot();
         }
-        goTo(PARK, 0, 3);
+        drive(line(PARK), 0, 3);
+        robot.follower.stop();
         robot.update(false, false);
         robot.feed(false, 0);
     }
 
-    private void shoot() {
-        robot.drive.stop();
-        ElapsedTime total = new ElapsedTime(), loop = new ElapsedTime();
-        double fed = 0;
-        sleep(150); // let the turret servos settle
-        while (opModeIsActive() && fed < FEED_SECONDS && total.seconds() < 3.5
-                && clock.seconds() < 28) {
-            loop.reset();
-            robot.update(true, true);
-            if (robot.feed(robot.localized, 0)) { // no blind shots in auto
-                sleep(20);
-                fed += loop.seconds();
-            }
-        }
-        robot.feed(false, 0);
+    private Pose pose(double[] p) {
+        return new Pose(p[0], robot.mirror(p[1]), Math.toRadians(robot.mirror(p[2])));
     }
 
-    /** Drives to a field pose with a P controller. Gives up after `timeout` seconds. */
-    private void goTo(double[] target, double intakePower, double timeout) {
-        double ty = robot.mirror(target[1]), th = robot.mirror(target[2]);
+    /** Straight line from wherever the robot is now, turning as it goes. */
+    private Path line(double[] target) {
+        Pose from = robot.follower.pose(), to = pose(target);
+        return Paths.line(from, to).linear(from.heading(), to.heading(), 0.8);
+    }
+
+    /** Follows a path until Pedro reaches its end (it then holds that pose) or time runs out. */
+    private void drive(Path path, double intakePower, double timeout) {
+        if (!opModeIsActive() || !robot.localized || clock.seconds() > 29) return;
+        robot.follower.follow(path);
         ElapsedTime t = new ElapsedTime();
-        double lastX = robot.x, lastY = robot.y;
-        ElapsedTime dt = new ElapsedTime();
-        while (opModeIsActive() && t.seconds() < timeout && clock.seconds() < 29.5) {
+        while (opModeIsActive() && robot.follower.following()
+                && t.seconds() < timeout && clock.seconds() < 29.5) {
             robot.update(true, true);
             robot.feed(false, intakePower);
-            if (!robot.localized) { // never drive on a stale pose
-                robot.drive.stop();
-                continue;
-            }
-            double ex = target[0] - robot.x, ey = ty - robot.y;
-            double eh = Aim.wrap(th - robot.heading);
-            double speed = Math.hypot(robot.x - lastX, robot.y - lastY) / Math.max(dt.seconds(), 1e-3);
-            lastX = robot.x;
-            lastY = robot.y;
-            dt.reset();
-            if (Math.hypot(ex, ey) < 1.5 && Math.abs(eh) < 3 && speed < 6 && t.seconds() > 0.1) break;
-
-            double h = Math.toRadians(robot.heading);
-            double forward = ex * Math.cos(h) + ey * Math.sin(h);
-            double right = ex * Math.sin(h) - ey * Math.cos(h);
-            // shortcut: P-only with a fixed power cap; move to Pedro Pathing if cycles are too slow.
-            robot.drive.drive(clip(forward * 0.07), clip(right * 0.08), clip(-eh * 0.015));
         }
-        robot.drive.stop();
+        if (robot.follower.following()) robot.follower.hold(path.endPose());
     }
 
-    private static double clip(double v) {
-        return Math.max(-MAX_POWER, Math.min(MAX_POWER, v));
+    private void shoot() {
+        ElapsedTime total = new ElapsedTime(), loop = new ElapsedTime();
+        double fed = 0;
+        boolean feeding = false;
+        while (opModeIsActive() && fed < FEED_SECONDS && total.seconds() < 3.5
+                && clock.seconds() < 28) {
+            double dt = loop.seconds();
+            loop.reset();
+            if (feeding) fed += dt;
+            robot.update(true, true);
+            boolean settled = robot.localized
+                    && robot.follower.velocity().linSpeed() < SHOOT_MAX_SPEED;
+            feeding = robot.feed(settled, 0); // no blind shots in auto
+        }
+        robot.feed(false, 0);
     }
 
     @Autonomous(name = "RED Solo (3 tip)", group = "Comp")
