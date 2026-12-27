@@ -1,11 +1,17 @@
 package org.firstinspires.ftc.teamcode;
 
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
+import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 
+/**
+ * Flywheel velocity tuner. Tune F first (P = 0) until current is near target, then raise P.
+ * Values are not saved: copy P and F into the shooter code.
+ */
+@TeleOp(name = "Flywheel PIDF Tuner", group = "Tuning")
 public class PIDF extends OpMode {
     public DcMotorEx flywheelMotor;
 
@@ -49,7 +55,7 @@ public class PIDF extends OpMode {
         }
 
         if (gamepad1.dpadLeftWasPressed()){
-            F -= stepSizes[stepIndex];
+            F = Math.max(0, F - stepSizes[stepIndex]);
         }
 
         if (gamepad1.dpadRightWasPressed()){
@@ -60,13 +66,12 @@ public class PIDF extends OpMode {
             P += stepSizes[stepIndex];
         }
         if(gamepad1.dpadDownWasPressed()){
-            P -= stepSizes[stepIndex];
+            P = Math.max(0, P - stepSizes[stepIndex]);
         }
 
 
         PIDFCoefficients pidfCoefficients = new PIDFCoefficients(P,0,0,F);
         flywheelMotor.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,pidfCoefficients);
-        telemetry.addLine("init complete");
 
         flywheelMotor.setVelocity(curTargetVelocity);
 
@@ -74,11 +79,11 @@ public class PIDF extends OpMode {
         double error = curTargetVelocity - curVelocity;
 
         telemetry.addData("target velocity",curTargetVelocity);
-        telemetry.addData("current velocity","%,2f",curVelocity);
-        telemetry.addData("error","%2f",error);
+        telemetry.addData("current velocity","%.0f",curVelocity);
+        telemetry.addData("error","%.0f",error);
         telemetry.addLine("---------------------");
-        telemetry.addData("tuning P","%4f (dpad up and down",P);
-        telemetry.addData("tuning F","%4f (dpad left right",F);
-        telemetry.addData("step size","%4f (b button",stepSizes[stepIndex]);
+        telemetry.addData("tuning P","%.4f (dpad up/down)",P);
+        telemetry.addData("tuning F","%.4f (dpad left/right)",F);
+        telemetry.addData("step size","%.4f (b button)",stepSizes[stepIndex]);
     }
 }
