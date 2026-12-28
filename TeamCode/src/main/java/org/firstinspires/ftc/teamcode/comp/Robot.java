@@ -9,6 +9,8 @@ import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
+import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 
@@ -52,7 +54,12 @@ public class Robot {
     static final double INTAKE_POWER = 1.0;                // negative if it spits out instead
     // ------------------------------------------------------------------
 
+    static final String FLYWHEEL = "flywheel", INTAKE = "intake", STOPPER = "stopper";
+    static final String TURRET_1 = "turret1", TURRET_2 = "turret2";
+
     Follower follower;
+    private final ShotGate gate = new ShotGate();
+    private final ElapsedTime clock = new ElapsedTime();
     private GoBildaPinpointDriver pinpoint;
     private DcMotorEx flywheel;
     private DcMotor intake;
@@ -61,7 +68,8 @@ public class Robot {
 
     double x, y, heading, distance, targetVelocity, turretDeg;
     double velocityTrim, turretTrim;
-    boolean localized, inRange;
+    boolean localized, inRange, ready;
+    double measuredVelocity;
 
     Robot(boolean blue) {
         side = blue && ALLIANCE_MIRRORED ? -1 : 1;
@@ -74,22 +82,33 @@ public class Robot {
     /** resetPose zeroes pose and Pinpoint IMU (auto). Robot must be still. */
     void init(HardwareMap hw, boolean resetPose) {
         pinpoint = hw.get(GoBildaPinpointDriver.class, Constants.localizerConfig.name.get());
+        flywheel = hw.get(DcMotorEx.class, FLYWHEEL);
+        intake = hw.get(DcMotor.class, INTAKE);
+        stopper = hw.get(Servo.class, STOPPER);
+        turret1 = hw.get(Servo.class, TURRET_1);
+        turret2 = hw.tryGet(Servo.class, TURRET_2);
         if (resetPose) pinpoint.resetPosAndIMU();
         follower = Constants.create(hw); // waits 0.5 s for the Pinpoint
 
-        flywheel = hw.get(DcMotorEx.class, "flywheel");
+        stop();
         flywheel.setDirection(DcMotorSimple.Direction.REVERSE); // same as the tuner
         flywheel.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         // Scale F for battery voltage so a tired battery still reaches speed.
-        double volts = hw.voltageSensor.iterator().next().getVoltage();
+        double volts = batteryVoltage(hw);
         flywheel.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,
-                new PIDFCoefficients(SHOOTER_P, 0, 0, SHOOTER_F * 12.5 / volts));
+                new PIDFCoefficients(SHOOTER_P, 0, 0, scaledF(volts)));
+    }
 
-        intake = hw.get(DcMotor.class, "intake");
-        stopper = hw.get(Servo.class, "stopper");
-        stopper.setPosition(STOPPER_CLOSED);
-        turret1 = hw.get(Servo.class, "turret1");
-        turret2 = hw.tryGet(Servo.class, "turret2");
+    static double batteryVoltage(HardwareMap hw) {
+        for (VoltageSensor sensor : hw.voltageSensor) {
+            double v = sensor.getVoltage();
+            if (Double.isFinite(v) && v > 0) return v;
+        }
+        return Double.NaN;
+    }
+
+    static double scaledF(double volts) {
+        return volts >= 9 && volts <= 15 ? SHOOTER_F * 12.5 / volts : SHOOTER_F;
     }
 
     void relocalize() {
@@ -97,51 +116,69 @@ public class Robot {
                 Math.toRadians(mirror(RELOCALIZE[2]))));
     }
 
-    /** Call once per loop: runs Pedro, reads pose, aims the turret, sets flywheel speed. */
-    void update(boolean spin, boolean aim) {
+    // TeleOp reads Pinpoint first, then drives directly with this frame's stick input.
+    void readPose() {
+        follower.localizer.update();
+        checkPose();
+    }
+
+    void updateAuto(boolean spin) {
         follower.update();
-        localized = pinpoint.getDeviceStatus() == GoBildaPinpointDriver.DeviceStatus.READY;
+        checkPose();
+        if (!localized) {
+            stop();
+            return;
+        }
+        updateShooter(spin, spin);
+    }
+
+    private void checkPose() {
+        Pose p = follower.pose();
+        localized = pinpoint.getDeviceStatus() == GoBildaPinpointDriver.DeviceStatus.READY
+                && Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.heading());
         if (localized) {
-            Pose p = follower.pose();
             x = p.x();
             y = p.y();
             heading = Math.toDegrees(p.heading());
-        } else if (follower.following() || follower.holding()) { // never drive on a stale pose
-            follower.stop();
-            follower.drivetrain.stop();
+        }
+    }
+
+    void updateShooter(boolean spin, boolean aim) {
+        Aim solution = new Aim(x, y, heading, TURRET_FWD_IN, TURRET_LEFT_IN, GOAL_X, mirror(GOAL_Y));
+        distance = solution.distance;
+        double wanted = turretTrim + (aim ? solution.angle : 0);
+        inRange = localized && Math.abs(wanted) <= TURRET_LIMIT_DEG
+                && distance >= SHOT_TABLE[0][0] && distance <= SHOT_TABLE[SHOT_TABLE.length - 1][0];
+        if (localized) {
+            turretDeg = clip(wanted, -TURRET_LIMIT_DEG, TURRET_LIMIT_DEG);
+            double pos = clip(0.5 + TURRET_SIGN * turretDeg / TURRET_TRAVEL_DEG, 0, 1);
+            turret1.setPosition(pos);
+            if (turret2 != null) turret2.setPosition(TURRET2_REVERSED ? 1 - pos : pos);
         }
 
-        distance = Math.hypot(GOAL_X - x, mirror(GOAL_Y) - y);
-        double wanted = turretTrim + (aim ? Aim.turretAngle(x, y, heading,
-                TURRET_FWD_IN, TURRET_LEFT_IN, GOAL_X, mirror(GOAL_Y)) : 0);
-        inRange = Math.abs(wanted) <= TURRET_LIMIT_DEG;
-        turretDeg = Math.max(-TURRET_LIMIT_DEG, Math.min(TURRET_LIMIT_DEG, wanted));
-        double pos = 0.5 + TURRET_SIGN * turretDeg / TURRET_TRAVEL_DEG;
-        turret1.setPosition(pos);
-        if (turret2 != null) turret2.setPosition(TURRET2_REVERSED ? 1 - pos : pos);
-
-        targetVelocity = spin ? Aim.lookup(SHOT_TABLE, distance) + velocityTrim : 0;
+        targetVelocity = spin && localized ? clip(Aim.lookup(SHOT_TABLE, distance) + velocityTrim,
+                0, SHOT_TABLE[SHOT_TABLE.length - 1][1]) : 0;
         flywheel.setVelocity(targetVelocity);
+        measuredVelocity = flywheel.getVelocity();
+        ready = gate.update(clock.seconds(), inRange, turretDeg, targetVelocity, measuredVelocity);
     }
 
-    double velocity() {
-        return flywheel.getVelocity();
+    static double clip(double value, double low, double high) {
+        return Math.max(low, Math.min(high, value));
     }
 
-    boolean ready() {
-        return inRange && targetVelocity > 0
-                && Math.abs(targetVelocity - velocity()) < READY_TOLERANCE;
-    }
-
-    /**
-     * Shooting: stopper opens and the intake feeds only while the flywheel is at speed,
-     * so it recovers between balls. Returns true while actually feeding.
-     * Not shooting: stopper closed, intake follows intakePower.
-     */
     boolean feed(boolean shoot, double intakePower) {
-        stopper.setPosition(shoot ? STOPPER_OPEN : STOPPER_CLOSED);
-        boolean feeding = shoot && ready();
-        intake.setPower(shoot ? (feeding ? INTAKE_POWER : 0) : intakePower);
+        boolean feeding = gate.command(shoot, ready, intakePower);
+        stopper.setPosition(gate.stopperPosition);
+        intake.setPower(gate.intakePower);
         return feeding;
+    }
+
+    void stop() {
+        follower.stop();
+        follower.drivetrain.stop();
+        flywheel.setPower(0);
+        ready = false;
+        feed(false, 0);
     }
 }

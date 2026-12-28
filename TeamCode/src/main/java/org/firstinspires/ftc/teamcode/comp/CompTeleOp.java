@@ -1,61 +1,69 @@
 package org.firstinspires.ftc.teamcode.comp;
 
+import com.pedropathing.drivetrain.DrivePowers;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
-/**
- * Driver 1: sticks drive (field-centric), right trigger slow, options = "I'm facing away from
- *           the driver", share = relocalize (robot parked at RELOCALIZE).
- * Driver 2: A flywheel on/off, right trigger shoot, left bumper intake, right bumper outtake,
- *           Y auto-aim on/off, dpad up/down speed trim, dpad left/right turret trim.
- */
+/** Driver 1 controls motion, driver 2 controls mechanisms. See TeamCode/README.md. */
 public abstract class CompTeleOp extends LinearOpMode {
     abstract boolean blue();
 
     @Override
     public void runOpMode() {
         Robot robot = new Robot(blue());
-        robot.init(hardwareMap, false); // no reset: pose carries over from auto
+        robot.init(hardwareMap, false); // Keep the pose from Auto.
         double zero = robot.mirror(Robot.DRIVER_FORWARD_DEG);
         boolean spin = false, aim = true;
+        try {
+            while (opModeInInit()) {
+                robot.readPose();
+                telemetry.addData("Pinpoint", robot.localized ? "READY" : "WAIT");
+                telemetry.addData("Heading", "%.1f deg", robot.heading);
+                telemetry.addLine("LB = robot-centric | Options = set forward | Share = reset pose");
+                telemetry.update();
+                idle();
+            }
+            while (opModeIsActive()) {
+                if (gamepad1.shareWasPressed()) robot.relocalize();
+                robot.readPose();
+                if (gamepad1.optionsWasPressed() && robot.localized) zero = robot.heading;
+                boolean relative = gamepad1.left_bumper;
+                DrivePowers drive = DriveInput.powers(-gamepad1.left_stick_y, gamepad1.left_stick_x,
+                        gamepad1.right_stick_x, gamepad1.right_trigger, robot.heading - zero,
+                        robot.localized, relative);
+                robot.follower.drivetrain.drive(drive, true);
 
-        waitForStart();
+                if (gamepad2.aWasPressed()) spin = !spin;
+                if (!robot.localized || gamepad2.b) spin = false;
+                if (gamepad2.yWasPressed()) aim = !aim;
+                if (gamepad2.dpadUpWasPressed()) robot.velocityTrim += 20;
+                if (gamepad2.dpadDownWasPressed()) robot.velocityTrim -= 20;
+                if (gamepad2.dpadLeftWasPressed()) robot.turretTrim += 2;
+                if (gamepad2.dpadRightWasPressed()) robot.turretTrim -= 2;
+                robot.velocityTrim = Robot.clip(robot.velocityTrim, -200, 200);
+                robot.turretTrim = Robot.clip(robot.turretTrim, -Robot.TURRET_LIMIT_DEG,
+                        Robot.TURRET_LIMIT_DEG);
+                if (gamepad2.xWasPressed()) robot.velocityTrim = robot.turretTrim = 0;
 
-        while (opModeIsActive()) {
-            if (gamepad1.optionsWasPressed()) zero = robot.heading;
-            if (gamepad1.shareWasPressed()) robot.relocalize();
-            if (gamepad2.aWasPressed()) spin = !spin;
-            if (gamepad2.yWasPressed()) aim = !aim;
-            if (gamepad2.dpadUpWasPressed()) robot.velocityTrim += 20;
-            if (gamepad2.dpadDownWasPressed()) robot.velocityTrim -= 20;
-            if (gamepad2.dpadLeftWasPressed()) robot.turretTrim += 2;
-            if (gamepad2.dpadRightWasPressed()) robot.turretTrim -= 2;
+                robot.updateShooter(spin, aim);
+                double intake = gamepad2.left_bumper ? Robot.INTAKE_POWER
+                        : gamepad2.right_bumper ? -Robot.INTAKE_POWER : 0;
+                boolean feeding = robot.feed(!gamepad2.b && gamepad2.right_trigger > 0.5,
+                        gamepad2.b ? 0 : intake);
 
-            robot.update(spin, aim && robot.localized);
-            boolean shoot = gamepad2.right_trigger > 0.5;
-            double intake = gamepad2.left_bumper ? Robot.INTAKE_POWER
-                    : gamepad2.right_bumper ? -Robot.INTAKE_POWER : 0;
-            robot.feed(shoot, intake);
-
-            double f = -gamepad1.left_stick_y, s = gamepad1.left_stick_x, turn = gamepad1.right_stick_x;
-            double slow = 1 - 0.7 * gamepad1.right_trigger;
-            double h = Math.toRadians(robot.heading - zero);
-            // Pedro: +lateral is left, +turn is counter-clockwise. Applied on the next update().
-            robot.follower.manual((f * Math.cos(h) - s * Math.sin(h)) * slow,
-                    -(s * Math.cos(h) + f * Math.sin(h)) * slow, -turn * slow);
-
-            telemetry.addData("Ready", robot.ready());
-            telemetry.addData("Flywheel", "%.0f / %.0f (trim %.0f)",
-                    robot.velocity(), robot.targetVelocity, robot.velocityTrim);
-            telemetry.addData("Distance", "%.1f in", robot.distance);
-            telemetry.addData("Turret", "%.1f deg%s (trim %.0f)", robot.turretDeg,
-                    robot.inRange ? "" : " OUT OF RANGE", robot.turretTrim);
-            telemetry.addData("Pose", "%.1f, %.1f, %.1f deg%s", robot.x, robot.y, robot.heading,
-                    robot.localized ? "" : "  PINPOINT NOT READY");
-            telemetry.update();
+                telemetry.addData("Drive", relative ? "ROBOT" : robot.localized ? "FIELD" : "STOPPED");
+                telemetry.addData("Pinpoint", robot.localized ? "READY" : "LOST - hold LB to drive");
+                telemetry.addData("Pose", "%.1f, %.1f, %.1f deg", robot.x, robot.y, robot.heading);
+                telemetry.addData("Shot", feeding ? "FEED" : robot.ready ? "READY" : "CLOSED");
+                telemetry.addData("Flywheel", "%.0f / %.0f (trim %.0f)", robot.measuredVelocity,
+                        robot.targetVelocity, robot.velocityTrim);
+                telemetry.addData("Aim", "%s %.1f deg (trim %.0f), %.1f in %s", aim ? "AUTO" : "MANUAL",
+                        robot.turretDeg, robot.turretTrim, robot.distance, robot.inRange ? "" : "BLOCKED");
+                telemetry.update();
+            }
+        } finally {
+            robot.stop();
         }
-        robot.follower.stop();
-        robot.follower.drivetrain.stop();
     }
 
     @TeleOp(name = "Comp TeleOp RED", group = "Comp")

@@ -2,7 +2,16 @@ package org.firstinspires.ftc.teamcode.comp;
 
 /** Pure aiming math, no hardware. Run main() with `java -ea` to self-check. */
 public final class Aim {
-    private Aim() {}
+    final double distance, angle;
+
+    Aim(double x, double y, double headingDeg, double pivotFwd, double pivotLeft,
+        double goalX, double goalY) {
+        double h = Math.toRadians(headingDeg);
+        double dx = goalX - (x + pivotFwd * Math.cos(h) - pivotLeft * Math.sin(h));
+        double dy = goalY - (y + pivotFwd * Math.sin(h) + pivotLeft * Math.cos(h));
+        distance = Math.hypot(dx, dy);
+        angle = wrap(Math.toDegrees(Math.atan2(dy, dx)) - headingDeg);
+    }
 
     /** Wraps to -180..180. */
     public static double wrap(double deg) {
@@ -13,10 +22,7 @@ public final class Aim {
     public static double turretAngle(double x, double y, double headingDeg,
                                      double pivotFwd, double pivotLeft,
                                      double goalX, double goalY) {
-        double h = Math.toRadians(headingDeg);
-        double dx = goalX - (x + pivotFwd * Math.cos(h) - pivotLeft * Math.sin(h));
-        double dy = goalY - (y + pivotFwd * Math.sin(h) + pivotLeft * Math.cos(h));
-        return wrap(Math.toDegrees(Math.atan2(dy, dx)) - headingDeg);
+        return new Aim(x, y, headingDeg, pivotFwd, pivotLeft, goalX, goalY).angle;
     }
 
     /** Linear interpolation in {distance, value} rows sorted by distance; holds the end values. */

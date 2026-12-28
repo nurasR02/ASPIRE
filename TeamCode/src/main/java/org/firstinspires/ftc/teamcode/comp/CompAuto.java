@@ -7,6 +7,8 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
+import org.firstinspires.ftc.teamcode.comp.AutoSequence.Stage;
+
 /**
  * Preload volley, then collect-and-shoot cycles, then park.
  * SOLO aims for 3 tips, DUO for 2 (and runs fewer cycles). The robot cannot sense a tip:
@@ -24,82 +26,93 @@ public abstract class CompAuto extends LinearOpMode {
             {48, -24, -90}, {48, -40, -90}};
     static final double[] PARK = {12, -18, 0};
 
-    static final double FEED_SECONDS = 1.2;     // feeding time that empties a full load
-    static final double CYCLE_SECONDS = 6;      // don't start a cycle with less than this left
-    static final double SHOOT_MAX_SPEED = 4;    // in/s; don't fire while still moving faster
+    static final double POSITION_TOLERANCE = 2; // inches
+    static final double HEADING_TOLERANCE = 5;  // degrees
+    static final double SHOOT_MAX_SPEED = 4;    // inches/s
+    static final double SHOOT_MAX_TURN = 10;    // degrees/s
 
     private Robot robot;
-    private final ElapsedTime clock = new ElapsedTime();
+    private Pose target;
 
     @Override
     public void runOpMode() {
+        if (!Robot.AUTO_CONFIGURED) {
+            telemetry.addLine("AUTO LOCKED - measure Robot, CompAuto and Pedro settings first.");
+            telemetry.update();
+            waitForStart();
+            return;
+        }
+
         robot = new Robot(blue());
         robot.init(hardwareMap, true);
-        telemetry.addLine(Robot.AUTO_CONFIGURED ? "Ready. Keep still during init."
-                : "NOT CONFIGURED: tune Pedro, fill in Robot and CompAuto, set AUTO_CONFIGURED.");
-        telemetry.update();
-        waitForStart();
-        if (!Robot.AUTO_CONFIGURED) return;
-        clock.reset();
-        robot.update(true, true);
+        AutoSequence sequence = new AutoSequence(Math.min(cycles(), PICKUPS.length / 2));
+        try {
+            while (opModeInInit()) {
+                robot.readPose();
+                telemetry.addData("Pinpoint", robot.localized ? "READY" : "WAIT - keep still");
+                telemetry.addData("Alliance", blue() ? "BLUE" : "RED");
+                telemetry.update();
+                idle();
+            }
+            if (!opModeIsActive()) return;
+            ElapsedTime clock = new ElapsedTime();
+            robot.readPose();
+            if (!robot.localized) {
+                sequence.update(clock.seconds(), false, false, false);
+                return;
+            }
+            startPath(sequence);
+            while (opModeIsActive() && sequence.running()) {
+                Stage previous = sequence.stage;
+                robot.updateAuto(previous != Stage.PARK);
+                if (!opModeIsActive()) break;
+                boolean settled = robot.localized && !robot.follower.following() && atTarget();
+                boolean shoot = previous == Stage.SHOOT && settled && robot.ready;
+                sequence.update(clock.seconds(), robot.localized, settled, shoot);
+                if (!sequence.running()) break;
 
-        drive(line(SHOOT), 0, 4);
-        shoot();
-        for (int i = 0; i < cycles() && 2 * i + 1 < PICKUPS.length
-                && clock.seconds() + CYCLE_SECONDS < 28; i++) {
-            Pose lineUp = pose(PICKUPS[2 * i]), end = pose(PICKUPS[2 * i + 1]);
-            // One motion in: turn on the way to the line-up point, then sweep through.
-            drive(Paths.path(
-                    Paths.line(robot.follower.pose(), lineUp)
-                            .linear(robot.follower.pose().heading(), lineUp.heading(), 0.7),
-                    Paths.line(lineUp, end).constant(end.heading())), Robot.INTAKE_POWER, 3);
-            drive(line(SHOOT), Robot.INTAKE_POWER, 3);
-            shoot();
+                if (previous != sequence.stage) startPath(sequence);
+                boolean collect = sequence.stage == Stage.COLLECT || sequence.stage == Stage.RETURN;
+                robot.feed(sequence.stage == Stage.SHOOT && shoot, collect ? Robot.INTAKE_POWER : 0);
+                telemetry.addData("Stage", "%s / %.1f s", sequence.stage, clock.seconds());
+                telemetry.addData("Collections", sequence.collected);
+                telemetry.addData("Pose", "%.1f, %.1f, %.1f deg", robot.x, robot.y, robot.heading);
+                telemetry.addData("Ready", robot.ready);
+                telemetry.update();
+            }
+        } finally {
+            robot.stop();
+            telemetry.addData("Auto", "%s %s", sequence.stage, sequence.fault);
+            telemetry.update();
         }
-        drive(line(PARK), 0, 3);
-        robot.follower.stop();
-        robot.update(false, false);
-        robot.feed(false, 0);
+    }
+
+    private boolean atTarget() {
+        return Math.hypot(target.x() - robot.x, target.y() - robot.y) <= POSITION_TOLERANCE
+                && Math.abs(Aim.wrap(Math.toDegrees(target.heading()) - robot.heading)) <= HEADING_TOLERANCE
+                && robot.follower.velocity().linSpeed() < SHOOT_MAX_SPEED
+                && Math.abs(Math.toDegrees(robot.follower.velocity().omega)) < SHOOT_MAX_TURN;
     }
 
     private Pose pose(double[] p) {
         return new Pose(p[0], robot.mirror(p[1]), Math.toRadians(robot.mirror(p[2])));
     }
 
-    /** Straight line from wherever the robot is now, turning as it goes. */
-    private Path line(double[] target) {
-        Pose from = robot.follower.pose(), to = pose(target);
-        return Paths.line(from, to).linear(from.heading(), to.heading(), 0.8);
-    }
-
-    /** Follows a path until Pedro reaches its end (it then holds that pose) or time runs out. */
-    private void drive(Path path, double intakePower, double timeout) {
-        if (!opModeIsActive() || !robot.localized || clock.seconds() > 29) return;
+    private void startPath(AutoSequence sequence) {
+        if (sequence.stage == Stage.SHOOT) return; // Keep holding the previous endpoint.
+        Pose from = robot.follower.pose();
+        Path path;
+        if (sequence.stage == Stage.COLLECT) {
+            int i = sequence.collected * 2;
+            Pose lineUp = pose(PICKUPS[i]);
+            target = pose(PICKUPS[i + 1]);
+            path = Paths.path(Paths.line(from, lineUp).linear(from.heading(), lineUp.heading(), 0.7),
+                    Paths.line(lineUp, target).constant(target.heading()));
+        } else {
+            target = pose(sequence.stage == Stage.PARK ? PARK : SHOOT);
+            path = Paths.line(from, target).linear(from.heading(), target.heading(), 0.8);
+        }
         robot.follower.follow(path);
-        ElapsedTime t = new ElapsedTime();
-        while (opModeIsActive() && robot.follower.following()
-                && t.seconds() < timeout && clock.seconds() < 29.5) {
-            robot.update(true, true);
-            robot.feed(false, intakePower);
-        }
-        if (robot.follower.following()) robot.follower.hold(path.endPose());
-    }
-
-    private void shoot() {
-        ElapsedTime total = new ElapsedTime(), loop = new ElapsedTime();
-        double fed = 0;
-        boolean feeding = false;
-        while (opModeIsActive() && fed < FEED_SECONDS && total.seconds() < 3.5
-                && clock.seconds() < 28) {
-            double dt = loop.seconds();
-            loop.reset();
-            if (feeding) fed += dt;
-            robot.update(true, true);
-            boolean settled = robot.localized
-                    && robot.follower.velocity().linSpeed() < SHOOT_MAX_SPEED;
-            feeding = robot.feed(settled, 0); // no blind shots in auto
-        }
-        robot.feed(false, 0);
     }
 
     @Autonomous(name = "RED Solo (3 tip)", group = "Comp")
