@@ -16,7 +16,7 @@ public class ServoMotors  {
 
     public void init(HardwareMap hwMap) {
             servoFlower =  hwMap.get(Servo.class, "servo_pos");
-            servoCR =  hwMap.get(CRServo.class, "servo_pos");
+            servoCR =  hwMap.get(CRServo.class, "servo_cr");
             servoFlower.scaleRange(0.5,1.0);
             servoFlower.setDirection(Servo.Direction.REVERSE);
             servoCR.setDirection(DcMotorSimple.Direction.REVERSE);

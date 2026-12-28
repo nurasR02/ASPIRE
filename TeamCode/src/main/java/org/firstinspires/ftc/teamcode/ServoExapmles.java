@@ -18,7 +18,7 @@ public class ServoExapmles extends OpMode {
 
     @Override
     public void loop() {
-        /*if(gamepad1.a){
+        if(gamepad1.a){
             bench.setServoFlower(-1.0);
         }
         else {
@@ -29,12 +29,7 @@ public class ServoExapmles extends OpMode {
         }
         else{
             bench.setServoCR(0);
-        }*/
-        leftTrigger = gamepad1.left_trigger;
-        rightTrigger = gamepad1.right_trigger;
-
-        bench.setServoFlower(leftTrigger);
-        bench.setServoCR(rightTrigger);
+        }
 
     }
 }
