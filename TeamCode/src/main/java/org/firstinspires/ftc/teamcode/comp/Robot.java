@@ -16,7 +16,7 @@ import org.firstinspires.ftc.teamcode.pedro.Constants;
  * All competition hardware and every number you need to tune.
  *
  * Drive and Pinpoint settings are in pedro/Constants.java. Other config names:
- * flywheel, intake, stopper, turret1, turret2 (optional second servo).
+ * flywheel, flywheel2, intake, stopper, turret1, turret2 (optional second servo).
  *
  * Coordinates: origin = where auto starts, X = the way the robot faces then,
  * Y = its left, heading left-positive. Inches and degrees. Written for RED;
@@ -54,7 +54,7 @@ public class Robot {
 
     Follower follower;
     private GoBildaPinpointDriver pinpoint;
-    private DcMotorEx flywheel;
+    private DcMotorEx flywheel, flywheel2;
     private DcMotor intake;
     private Servo stopper, turret1, turret2;
     private final double side; // +1 red, or the Y/heading flip for blue
@@ -84,6 +84,12 @@ public class Robot {
         double volts = hw.voltageSensor.iterator().next().getVoltage();
         flywheel.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,
                 new PIDFCoefficients(SHOOTER_P, 0, 0, SHOOTER_F * 12.5 / volts));
+
+        flywheel2 = hw.get(DcMotorEx.class, "flywheel2");
+        flywheel2.setDirection(DcMotorSimple.Direction.FORWARD); // same as the tuner
+        flywheel2.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        flywheel2.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,
+                flywheel.getPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER));
 
         intake = hw.get(DcMotor.class, "intake");
         stopper = hw.get(Servo.class, "stopper");
@@ -122,10 +128,11 @@ public class Robot {
 
         targetVelocity = spin ? Aim.lookup(SHOT_TABLE, distance) + velocityTrim : 0;
         flywheel.setVelocity(targetVelocity);
+        flywheel2.setVelocity(targetVelocity);
     }
 
     double velocity() {
-        return flywheel.getVelocity();
+        return (flywheel.getVelocity() + flywheel2.getVelocity()) / 2;
     }
 
     boolean ready() {
