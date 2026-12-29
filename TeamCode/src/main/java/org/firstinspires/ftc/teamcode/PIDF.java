@@ -6,84 +6,75 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.hardware.Servo;
 
 /**
- * Flywheel velocity tuner. Tune F first (P = 0) until current is near target, then raise P.
- * Values are not saved: copy P and F into the shooter code.
+ * Flywheel test and velocity PIDF tuner. Values are not saved: copy them into comp/Robot.java.
+ *
+ *   A                   flywheel on/off
+ *   Y                   switch 1500 / 900 ticks/s++
+ *   left/right bumper   target -50 / +50
+ *   dpad left/right     F down/up
+ *   dpad down/up        P down/up
+ *   B                   step size
+ *   right trigger       hold to shoot (feeds only when at speed)
  */
 @TeleOp(name = "Flywheel PIDF Tuner", group = "Tuning")
 public class PIDF extends OpMode {
-    public DcMotorEx flywheelMotor;
+    // Set these to match comp/Robot.java.
+    static final double STOPPER_CLOSED = 0.5, STOPPER_OPEN = 0.8, INTAKE_POWER = 1.0;
+    static final double READY_TOLERANCE = 40;
 
-   public double highVelocity = 1500;
-    public double lowVelocity = 900;
+    private final double[] stepSizes = {10, 1, 0.1, 0.01};
+    private int step = 1;
+    private double target = 1500, p = 10, f = 12, volts;
+    private boolean on;
 
-    double curTargetVelocity = highVelocity;
-
-    double F =0;
-    double P =0;
-
-
-    double[] stepSizes = {10.0,1.0,0.1,0.001,0.0001};
-
-    int stepIndex =1;
-
+    private DcMotorEx flywheel;
+    private DcMotor intake;
+    private Servo stopper;
 
     @Override
     public void init() {
-        flywheelMotor = hardwareMap.get(DcMotorEx.class,"flywheel");
-        flywheelMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        flywheelMotor.setDirection(DcMotorSimple.Direction.REVERSE);
-
-        PIDFCoefficients pidfCoefficients = new PIDFCoefficients(P,0,0,F);
-        flywheelMotor.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,pidfCoefficients);
-        telemetry.addLine("init complete");
+        flywheel = hardwareMap.get(DcMotorEx.class, "flywheel");
+        flywheel.setDirection(DcMotorSimple.Direction.REVERSE);
+        flywheel.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        intake = hardwareMap.tryGet(DcMotor.class, "intake");   // optional
+        stopper = hardwareMap.tryGet(Servo.class, "stopper");   // optional
+        volts = hardwareMap.voltageSensor.iterator().next().getVoltage(); // read while idle
     }
 
     @Override
     public void loop() {
+        if (gamepad1.aWasPressed()) on = !on;
+        if (gamepad1.yWasPressed()) target = target == 1500 ? 900 : 1500;
+        if (gamepad1.rightBumperWasPressed()) target += 50;
+        if (gamepad1.leftBumperWasPressed()) target = Math.max(0, target - 50);
+        if (gamepad1.bWasPressed()) step = (step + 1) % stepSizes.length;
+        if (gamepad1.dpadRightWasPressed()) f += stepSizes[step];
+        if (gamepad1.dpadLeftWasPressed()) f = Math.max(0, f - stepSizes[step]);
+        if (gamepad1.dpadUpWasPressed()) p += stepSizes[step];
+        if (gamepad1.dpadDownWasPressed()) p = Math.max(0, p - stepSizes[step]);
 
-        if (gamepad1.yWasPressed()){
-         if(curTargetVelocity== highVelocity) {
-             curTargetVelocity = lowVelocity;
-         }
+        flywheel.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,
+                new PIDFCoefficients(p, 0, 0, f));
+        flywheel.setVelocity(on ? target : 0);
 
-         else {curTargetVelocity = highVelocity;}
-        }
-        if (gamepad1.bWasPressed()){
-            stepIndex = (stepIndex+1) % stepSizes.length;
-        }
+        double velocity = flywheel.getVelocity();
+        boolean ready = on && Math.abs(target - velocity) < READY_TOLERANCE;
+        boolean shoot = gamepad1.right_trigger > 0.5;
+        if (stopper != null) stopper.setPosition(shoot ? STOPPER_OPEN : STOPPER_CLOSED);
+        if (intake != null) intake.setPower(shoot && ready ? INTAKE_POWER : 0);
 
-        if (gamepad1.dpadLeftWasPressed()){
-            F = Math.max(0, F - stepSizes[stepIndex]);
-        }
-
-        if (gamepad1.dpadRightWasPressed()){
-            F += stepSizes[stepIndex];
-        }
-
-        if (gamepad1.dpadUpWasPressed()){
-            P += stepSizes[stepIndex];
-        }
-        if(gamepad1.dpadDownWasPressed()){
-            P = Math.max(0, P - stepSizes[stepIndex]);
-        }
-
-
-        PIDFCoefficients pidfCoefficients = new PIDFCoefficients(P,0,0,F);
-        flywheelMotor.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,pidfCoefficients);
-
-        flywheelMotor.setVelocity(curTargetVelocity);
-
-        double curVelocity = flywheelMotor.getVelocity();
-        double error = curTargetVelocity - curVelocity;
-
-        telemetry.addData("target velocity",curTargetVelocity);
-        telemetry.addData("current velocity","%.0f",curVelocity);
-        telemetry.addData("error","%.0f",error);
-        telemetry.addLine("---------------------");
-        telemetry.addData("tuning P","%.4f (dpad up/down)",P);
-        telemetry.addData("tuning F","%.4f (dpad left/right)",F);
-        telemetry.addData("step size","%.4f (b button)",stepSizes[stepIndex]);
+        telemetry.addData("Flywheel", on ? "ON" : "off (press A)");
+        telemetry.addData("Target", "%.0f", target);
+        telemetry.addData("Current", "%.0f", velocity);
+        telemetry.addData("Error", "%.0f", target - velocity);
+        telemetry.addData("Ready", ready);
+        telemetry.addData("P / F", "%.2f / %.2f   step %.2f", p, f, stepSizes[step]);
+        // Robot.java rescales F by 12.5 / voltage, so store it at 12.5 V.
+        telemetry.addData("COPY to Robot.java", "SHOOTER_P = %.2f  SHOOTER_F = %.2f",
+                p, f * volts / 12.5);
+        telemetry.addData("Battery", "%.1f V", volts);
     }
 }
