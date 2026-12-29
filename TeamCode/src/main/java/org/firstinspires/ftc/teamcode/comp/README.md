@@ -1,6 +1,6 @@
 # Competition code setup (do in this order, robot on blocks for steps 1-4)
 
-Config names: `frontLeft`, `frontRight`, `backLeft`, `backRight`, `pinpoint` (I2C), `flywheel`, `intake`,
+Config names: `frontLeft`, `frontRight`, `backLeft`, `backRight`, `pinpoint` (I2C), `flywheel`, `flywheel2`, `intake`,
 `stopper`, `turret1`, `turret2`. Mechanism numbers are at the top of `Robot.java`; drive, Pinpoint and
 path-following numbers are in `../pedro/Constants.java`. Every one is a placeholder.
 
